@@ -99,6 +99,9 @@ export abstract class ERC20ProtocolImpl<_Units extends string, _ProtocolNetwork 
 
     const extractedTx = new EthereumTransaction(transaction.serialized)
     const tokenTransferDetails = new EthereumRPCDataTransfer(`0x${extractedTx.data.toString('hex')}`)
+    const calledTo: string | undefined =
+      extractedTx.to && extractedTx.to.length > 0 ? extractedTx.to.toString('hex') : undefined
+    this.assertErc20Call(calledTo, extractedTx.value)
 
     return [
       {
@@ -118,16 +121,23 @@ export abstract class ERC20ProtocolImpl<_Units extends string, _ProtocolNetwork 
     }
 
     let data: string
+    let calledTo: string | undefined
+    let nativeValue: string
     if (transaction.ethereumType === 'raw') {
       data = transaction.data
+      calledTo = transaction.to
+      nativeValue = transaction.value
     } else {
       const typedTransaction: FeeMarketEIP1559Transaction = TransactionFactory.fromSerializedData(
         Buffer.from(transaction.serialized, 'hex')
       ) as FeeMarketEIP1559Transaction
 
       data = typedTransaction.data.toString('hex')
+      calledTo = typedTransaction.to?.toString()
+      nativeValue = typedTransaction.value.toString(10)
     }
 
+    this.assertErc20Call(calledTo, nativeValue)
     const tokenTransferDetails = new EthereumRPCDataTransfer(data)
 
     return [
@@ -149,6 +159,10 @@ export abstract class ERC20ProtocolImpl<_Units extends string, _ProtocolNetwork 
       // no v0 implementation
       throw new ConditionViolationError(Domain.ERC20, 'Unsupported unsigned transaction type.')
     }
+
+    // Details rewriting is not a security boundary: the signer must refuse the
+    // same payload, or a caller that skips getDetailsFromTransaction still signs it.
+    this.assertErc20Call(transaction.to, transaction.value)
 
     const rawTransaction: EthereumRawUnsignedTransaction = {
       ...transaction,
@@ -319,6 +333,44 @@ export abstract class ERC20ProtocolImpl<_Units extends string, _ProtocolNetwork 
 
   public async decimals(): Promise<number | undefined> {
     return this.nodeClient.getContractDecimals(this.contractAddress)
+  }
+
+  /**
+   * Token details replace `to` and `amount` with the ERC-20 transfer arguments.
+   * That is only safe when the signed call really is a 0-value call to this token.
+   * Otherwise the confirmation screen shows a token transfer while the signature
+   * moves native currency to a different account.
+   *
+   * Value may be a 0x-hex string (raw requests) or the byte buffer ethereumjs-tx
+   * exposes on a signed transaction. BigNumber parses 0x strings; a buffer must
+   * be read as hex or Buffer.toString(radix) throws and rejects honest transfers.
+   */
+  private assertErc20Call(calledTo: string | undefined, value: string | Buffer | { toString(base: number): string }): void {
+    const nativeValue: BigNumber = this.nativeValue(value)
+    if (!nativeValue.isFinite() || !nativeValue.isZero()) {
+      throw new ConditionViolationError(Domain.ERC20, 'ERC-20 transactions must transfer 0 native currency')
+    }
+    const normalizedTo: string = (calledTo ?? '').toLowerCase().replace(/^0x/, '')
+    const normalizedContract: string = this.contractAddress.toLowerCase().replace(/^0x/, '')
+    if (normalizedTo === '' || normalizedTo !== normalizedContract) {
+      throw new ConditionViolationError(Domain.ERC20, 'ERC-20 transactions must call the token contract')
+    }
+  }
+
+  private nativeValue(value: string | Buffer | { toString(base: number): string }): BigNumber {
+    if (typeof value === 'string') {
+      const text: string = value.trim()
+      if (/^0x/i.test(text)) {
+        const hex: string = text.slice(2)
+        return new BigNumber(hex.length > 0 ? hex : '0', 16)
+      }
+      return new BigNumber(text)
+    }
+    if (Buffer.isBuffer(value)) {
+      const hex: string = value.toString('hex')
+      return new BigNumber(hex.length > 0 ? hex : '0', 16)
+    }
+    return new BigNumber(value.toString(10))
   }
 
   protected async estimateGas(

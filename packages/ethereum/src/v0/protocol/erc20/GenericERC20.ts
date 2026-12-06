@@ -68,10 +68,42 @@ export class GenericERC20 extends BaseEthereumProtocol<AirGapNodeClient, Ethersc
 
   public signWithPrivateKey(privateKey: string, transaction: RawEthereumTransaction): Promise<IAirGapSignedTransaction> {
     if (!transaction.data || transaction.data === '0x') {
+      // Legacy requests put the token recipient in `to` and the token amount in `value`,
+      // and this method encodes that transfer. They are not the calldata-rewrite case.
       transaction.data = new EthereumRPCDataTransfer(transaction.to, transaction.value).abiEncoded() // backwards-compatible fix
+    } else {
+      this.assertErc20Call(transaction.to, transaction.value)
     }
 
     return super.signWithPrivateKey(privateKey, transaction)
+  }
+
+  private assertErc20Call(calledTo: string | undefined, value: string | Buffer | { toString(base: number): string }): void {
+    const nativeValue: BigNumber = this.nativeValue(value)
+    if (!nativeValue.isFinite() || !nativeValue.isZero()) {
+      throw new ConditionViolationError(Domain.ERC20, 'ERC-20 transactions must transfer 0 native currency')
+    }
+    const normalizedTo: string = (calledTo ?? '').toLowerCase().replace(/^0x/, '')
+    const normalizedContract: string = this.contractAddress.toLowerCase().replace(/^0x/, '')
+    if (normalizedTo === '' || normalizedTo !== normalizedContract) {
+      throw new ConditionViolationError(Domain.ERC20, 'ERC-20 transactions must call the token contract')
+    }
+  }
+
+  private nativeValue(value: string | Buffer | { toString(base: number): string }): BigNumber {
+    if (typeof value === 'string') {
+      const text: string = value.trim()
+      if (/^0x/i.test(text)) {
+        const hex: string = text.slice(2)
+        return new BigNumber(hex.length > 0 ? hex : '0', 16)
+      }
+      return new BigNumber(text)
+    }
+    if (Buffer.isBuffer(value)) {
+      const hex: string = value.toString('hex')
+      return new BigNumber(hex.length > 0 ? hex : '0', 16)
+    }
+    return new BigNumber(value.toString(10))
   }
 
   private async estimateGas(source: string, recipient: string, hexValue: string): Promise<BigNumber> {
@@ -196,6 +228,9 @@ export class GenericERC20 extends BaseEthereumProtocol<AirGapNodeClient, Ethersc
 
     const extractedTx = new EthereumTransaction(signedTx.transaction)
     const tokenTransferDetails = new EthereumRPCDataTransfer(`0x${extractedTx.data.toString('hex')}`)
+    const calledTo: string | undefined =
+      extractedTx.to && extractedTx.to.length > 0 ? extractedTx.to.toString('hex') : undefined
+    this.assertErc20Call(calledTo, extractedTx.value)
     ethTx.to = [ethUtil.toChecksumAddress(tokenTransferDetails.recipient)]
     ethTx.amount = new BigNumber(tokenTransferDetails.amount).toString(10)
 
@@ -212,6 +247,7 @@ export class GenericERC20 extends BaseEthereumProtocol<AirGapNodeClient, Ethersc
 
     const ethTx: IAirGapTransaction = ethTxs[0]
 
+    this.assertErc20Call(unsignedEthereumTx.transaction.to, unsignedEthereumTx.transaction.value)
     const tokenTransferDetails = new EthereumRPCDataTransfer(unsignedEthereumTx.transaction.data)
 
     ethTx.to = [ethUtil.toChecksumAddress(tokenTransferDetails.recipient)]
