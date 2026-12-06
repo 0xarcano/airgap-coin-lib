@@ -340,6 +340,7 @@ export class EthereumBaseProtocolImpl<
     const typedTransaction: FeeMarketEIP1559Transaction = TransactionFactory.fromSerializedData(
       Buffer.from(transaction.serialized, 'hex')
     ) as FeeMarketEIP1559Transaction
+    this.assertTypedChain(typedTransaction.chainId.toNumber())
     const airGapTransaction: AirGapTransaction<_Units, EthereumUnits> = {
       from: [ownAddress],
       to: [typedTransaction.to?.toString() ?? ''],
@@ -375,7 +376,8 @@ export class EthereumBaseProtocolImpl<
   /**
    * Raw sign requests do not show chainId. The signature is EIP-155 bound to
    * transaction.chainId, so a mismatch spends the same address on another chain
-   * than the account on screen. Typed requests already warn and stay signable.
+   * than the account on screen. Typed requests on Ethereum still warn and stay
+   * signable. Optimism, Base, and BNB refuse a typed chain id that is not theirs.
    */
   private assertMatchesProtocolChain(chainId: number): void {
     const expected: number = this.options.network.chainId
@@ -384,6 +386,18 @@ export class EthereumBaseProtocolImpl<
         Domain.ETHEREUM,
         `Refusing chainId ${chainId}; this account signs for chainId ${expected}`
       )
+    }
+  }
+
+  /**
+   * Raw requests already refuse a chain other than this protocol.
+   * Typed requests on Ethereum keep the chainId !== 1 warning so a
+   * MetaMask payload for another chain still signs after the user sees it.
+   * Optimism, Base, and BNB must not silently sign chainId 1.
+   */
+  private assertTypedChain(chainId: number): void {
+    if (this.options.network.chainId !== 1) {
+      this.assertMatchesProtocolChain(chainId)
     }
   }
 
@@ -477,6 +491,7 @@ export class EthereumBaseProtocolImpl<
     secretKey: SecretKey
   ): Promise<EthereumSignedTransaction> {
     const typedTransaction: TypedTransaction = TransactionFactory.fromSerializedData(Buffer.from(transaction.serialized, 'hex'))
+    this.assertTypedChain(typedTransaction.common.chainIdBN().toNumber())
 
     return this.signTypedTransactionWithSecretKey(typedTransaction, secretKey)
   }
