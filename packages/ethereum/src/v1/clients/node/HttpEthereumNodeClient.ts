@@ -138,7 +138,10 @@ export class EthereumRPCDataTransfer extends EthereumRPCData {
       }
       const params = data.slice(methodID.length)
       const recipient = EthereumRPCData.removeLeadingZeroPadding(params.slice(0, EthereumRPCData.parametersLength), true)
-      const parsedAmount = EthereumRPCData.removeLeadingZeroPadding(params.slice(EthereumRPCData.parametersLength))
+      // The EVM reads one uint256 word. Bytes after that word do not change the transfer.
+      const parsedAmount = EthereumRPCData.removeLeadingZeroPadding(
+        params.slice(EthereumRPCData.parametersLength, EthereumRPCData.parametersLength * 2)
+      )
       this.recipient = `0x${recipient}`
       this.amount = `0x${parsedAmount}`
     }

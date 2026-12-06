@@ -88,4 +88,30 @@ describe('SNT-1 ERC-20 display matches the signed transaction', () => {
     const signed = await usdt.signTransactionWithSecretKey(honest, secretKey)
     expect(signed.serialized.length).to.be.greaterThan(10)
   })
+
+  it('displays the uint256 word when transfer() calldata has trailing bytes', async () => {
+    const contract: string = await usdt.getContractAddress()
+    const trailingByte = {
+      type: 'unsigned' as const,
+      ethereumType: 'raw' as const,
+      nonce: '0x1',
+      gasPrice: '0x3b9aca00',
+      gasLimit: '0x030d40',
+      to: contract,
+      value: '0x0',
+      chainId: 1,
+      data: transferData(recipient, 1) + '00'
+    }
+    const trailingWord = {
+      ...trailingByte,
+      data: transferData(recipient, 1) + 'ff'.repeat(32)
+    }
+
+    const byteDetails = await usdt.getDetailsFromTransaction(trailingByte, publicKey)
+    const wordDetails = await usdt.getDetailsFromTransaction(trailingWord, publicKey)
+
+    expect(byteDetails[0].amount.value).to.equal('1')
+    expect(wordDetails[0].amount.value).to.equal('1')
+    expect(byteDetails[0].to[0].toLowerCase()).to.equal(recipient.toLowerCase())
+  })
 })
