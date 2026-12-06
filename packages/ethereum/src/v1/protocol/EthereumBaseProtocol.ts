@@ -372,10 +372,26 @@ export class EthereumBaseProtocolImpl<
     return [airGapTransaction]
   }
 
+  /**
+   * Raw sign requests do not show chainId. The signature is EIP-155 bound to
+   * transaction.chainId, so a mismatch spends the same address on another chain
+   * than the account on screen. Typed requests already warn and stay signable.
+   */
+  private assertMatchesProtocolChain(chainId: number): void {
+    const expected: number = this.options.network.chainId
+    if (chainId !== expected) {
+      throw new ConditionViolationError(
+        Domain.ETHEREUM,
+        `Refusing chainId ${chainId}; this account signs for chainId ${expected}`
+      )
+    }
+  }
+
   protected async getDetailsFromRawUnsignedTransaction(
     transaction: EthereumRawUnsignedTransaction,
     ownAddress: string
   ): Promise<AirGapTransaction<_Units, EthereumUnits>[]> {
+    this.assertMatchesProtocolChain(transaction.chainId)
     return [
       {
         from: [ownAddress],
@@ -386,7 +402,10 @@ export class EthereumBaseProtocolImpl<
         fee: newAmount(new BigNumber(transaction.gasLimit).multipliedBy(transaction.gasPrice), 'blockchain'),
 
         network: this.options.network,
-        arbitraryData: transaction.data
+        arbitraryData: transaction.data,
+        extra: {
+          chainId: transaction.chainId
+        }
       }
     ]
   }
@@ -466,6 +485,7 @@ export class EthereumBaseProtocolImpl<
     transaction: EthereumRawUnsignedTransaction,
     secretKey: SecretKey
   ): Promise<EthereumSignedTransaction> {
+    this.assertMatchesProtocolChain(transaction.chainId)
     const txData: TxData = {
       nonce: transaction.nonce,
       gasPrice: transaction.gasPrice,
